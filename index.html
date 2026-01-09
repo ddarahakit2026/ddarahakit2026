@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="ko">
+
+<head>
+  <meta charset="UTF-8" />
+  <title>기본 WebRTC 화상 공유</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      margin: 0;
+      padding: 20px;
+      background: #f4f4f5;
+    }
+
+    h1 {
+      margin-bottom: 10px;
+    }
+
+    .videos {
+      display: flex;
+      gap: 16px;
+      margin-top: 16px;
+    }
+
+    video {
+      width: 360px;
+      height: 270px;
+      background: #000;
+      border-radius: 8px;
+      object-fit: cover;
+    }
+
+    .controls {
+      margin-top: 10px;
+      display: flex;
+      gap: 8px;
+    }
+
+    button {
+      padding: 8px 12px;
+      border-radius: 6px;
+      border: 1px solid #ddd;
+      cursor: pointer;
+      background: white;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    .log {
+      margin-top: 16px;
+      padding: 8px;
+      border-radius: 6px;
+      background: #e5e7eb;
+      font-size: 13px;
+      max-height: 160px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+
+<body>
+  <h1>기본 WebRTC 화상 공유 데모</h1>
+  <p>
+    1) 이 페이지를 크롬에서 두 탭 열기<br />
+    2) 두 탭 모두 "카메라 시작" 클릭<br />
+    3) 한 탭에서 "연결 요청" 버튼을 누르면<br />
+    4) 자동으로 서로 화상 연결이 됩니다.
+  </p>
+
+  <div class="controls">
+    <button id="btnStart">카메라 시작</button>
+    <button id="btnCall" disabled>연결 요청</button>
+    <button id="btnHangup" disabled>연결 종료</button>
+  </div>
+
+  <div class="videos">
+    <div>
+      <div>내 화면</div>
+      <video id="localVideo" autoplay playsinline muted></video>
+    </div>
+    <div>
+      <div>상대 화면</div>
+      <video id="remoteVideo" autoplay playsinline></video>
+    </div>
+  </div>
+
+  <div class="log" id="log"></div>
+
+  <script>
+    const localVideo = document.getElementById('localVideo');
+    const remoteVideo = document.getElementById('remoteVideo');
+    const btnStart = document.getElementById('btnStart');
+    const btnCall = document.getElementById('btnCall');
+    const btnHangup = document.getElementById('btnHangup');
+    const logDiv = document.getElementById('log');
+
+    let localStream = null;
+    let pc = null;
+    let ws = null;
+    let isCaller = false;
+
+    const config = {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' } 
+      ]
+    };
+
+    function log(msg) {
+      console.log(msg);
+      logDiv.textContent += msg + '\n';
+      logDiv.scrollTop = logDiv.scrollHeight;
+    }
+
+    // WebSocket 연결
+    function initWebSocket() {
+      // ws = new WebSocket('wss://www.beyond24.kro.kr/ws');
+      ws = new WebSocket('ws://localhost:3000');
+
+      ws.onopen = () => {
+        log('[WS] 연결됨');
+      };
+
+      ws.onmessage = async (event) => {
+        const message = JSON.parse(event.data);
+        log('[WS] 메시지 수신: ' + message.type);
+
+        switch (message.type) {
+          case 'offer':
+            await handleOffer(message);
+            break;
+          case 'answer':
+            await handleAnswer(message);
+            break;
+          case 'candidate':
+            await handleCandidate(message);
+            break;
+        }
+      };
+
+      ws.onclose = () => {
+        log('[WS] 연결 종료');
+      };
+    }
+
+    // PeerConnection 생성
+    function createPeerConnection() {
+      pc = new RTCPeerConnection(config);
+
+      // 내 ICE 후보 나오면 시그널 서버로 전송
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          ws.send(JSON.stringify({
+            type: 'candidate',
+            candidate: event.candidate
+          }));
+        }
+      };
+
+      // 상대 스트림이 들어오면 remoteVideo에 연결
+      pc.ontrack = (event) => {
+        log('[PC] remote track 수신');
+        remoteVideo.srcObject = event.streams[0];
+      };
+
+      // 로컬 트랙 추가
+      localStream.getTracks().forEach((track) => {
+        pc.addTrack(track, localStream);
+      });
+    }
+
+    async function handleOffer(message) {
+      log('[PC] offer 처리');
+      if (!pc) {
+        createPeerConnection();
+      }
+      await pc.setRemoteDescription(new RTCSessionDescription(message.offer));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      ws.send(JSON.stringify({
+        type: 'answer',
+        answer: answer
+      }));
+
+      btnHangup.disabled = false;
+    }
+
+    async function handleAnswer(message) {
+      log('[PC] answer 처리');
+      if (!pc) return;
+      await pc.setRemoteDescription(new RTCSessionDescription(message.answer));
+      btnHangup.disabled = false;
+    }
+
+    async function handleCandidate(message) {
+      log('[PC] candidate 처리');
+      if (!pc) return;
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(message.candidate));
+      } catch (e) {
+        console.error('Error adding ICE candidate', e);
+      }
+    }
+
+    // 버튼 이벤트
+
+    // 1) 카메라 시작
+    btnStart.onclick = async () => {
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: true
+        });
+        localVideo.srcObject = localStream;
+
+        btnStart.disabled = true;
+        btnCall.disabled = false;
+
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          initWebSocket();
+        }
+
+        log('로컬 카메라 스트림 시작');
+      } catch (err) {
+        console.error(err);
+        alert('카메라/마이크 권한을 허용해주세요.');
+      }
+    };
+
+    // 2) 연결 요청 (caller 측)
+    btnCall.onclick = async () => {
+      if (!localStream) {
+        alert('먼저 카메라를 시작하세요');
+        return;
+      }
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        alert('WebSocket이 아직 연결되지 않았습니다.');
+        return;
+      }
+
+      isCaller = true;
+      createPeerConnection();
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      ws.send(JSON.stringify({
+        type: 'offer',
+        offer: offer
+      }));
+
+      btnCall.disabled = true;
+      log('offer 전송');
+    };
+
+    // 3) 연결 종료
+    btnHangup.onclick = () => {
+      if (pc) {
+        pc.close();
+        pc = null;
+      }
+      remoteVideo.srcObject = null;
+
+      btnCall.disabled = false;
+      btnHangup.disabled = true;
+      isCaller = false;
+
+      log('연결 종료');
+    };
+  </script>
+</body>
+
+</html>
